@@ -1,0 +1,17 @@
+{
+  "name": "kaamly",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KAAMLY - Local job and skill matching portal for daily-wage workers",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev": "concurrently -n server,client -c blue,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "dev:bun": "concurrently -n server,client -c blue,green \"bun --cwd server run dev\" \"bun --cwd client run dev\"",
+    "start": "npm --prefix server start",
+    "seed": "npm --prefix server run seed",
+    "build": "npm --prefix client run build"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
