@@ -9,7 +9,7 @@ const { listReviewsForUser } = require('../services/reviewService');
 const { logActivity } = require('../services/activityService');
 
 const getMyProfile = asyncHandler(async (req, res) => {
-  const bundle = getWorkerBundle(req.user.id);
+  const bundle = await getWorkerBundle(req.user.id);
   if (!bundle) throw ApiError.notFound('Worker profile not found');
   res.json({ success: true, data: bundle });
 });
@@ -40,7 +40,7 @@ const updateMyProfile = asyncHandler(async (req, res) => {
     salaryPeriod: 'salary_period',
   };
 
-  transaction(() => {
+  await transaction(async () => {
     // Account level fields
     const userUpdates = [];
     const userParams = [];
@@ -55,7 +55,7 @@ const updateMyProfile = asyncHandler(async (req, res) => {
     if (userUpdates.length > 0) {
       userUpdates.push('updated_at = ?');
       userParams.push(nowIso(), req.user.id);
-      db.prepare(`UPDATE users SET ${userUpdates.join(', ')} WHERE id = ?`).run(...userParams);
+      await db.prepare(`UPDATE users SET ${userUpdates.join(', ')} WHERE id = ?`).run(...userParams);
     }
 
     // Profile level fields
@@ -71,25 +71,25 @@ const updateMyProfile = asyncHandler(async (req, res) => {
     if (profileUpdates.length > 0) {
       profileUpdates.push('updated_at = ?');
       profileParams.push(nowIso(), req.user.id);
-      db.prepare(
+      await db.prepare(
         `UPDATE worker_profiles SET ${profileUpdates.join(', ')} WHERE user_id = ?`
       ).run(...profileParams);
     }
   });
 
-  const bundle = getWorkerBundle(req.user.id);
+  const bundle = await getWorkerBundle(req.user.id);
   res.json({ success: true, message: 'Profile saved', data: bundle });
 });
 
 const updateMySkills = asyncHandler(async (req, res) => {
   const skillIds = req.validated.skillIds || [];
 
-  const profile = db.prepare('SELECT id FROM worker_profiles WHERE user_id = ?').get(req.user.id);
+  const profile = await db.prepare('SELECT id FROM worker_profiles WHERE user_id = ?').get(req.user.id);
   if (!profile) throw ApiError.notFound('Worker profile not found');
 
   if (skillIds.length > 0) {
     const placeholders = skillIds.map(() => '?').join(',');
-    const found = db
+    const found = await db
       .prepare(`SELECT id FROM skills WHERE id IN (${placeholders})`)
       .all(...skillIds);
     if (found.length !== skillIds.length) {
@@ -97,15 +97,15 @@ const updateMySkills = asyncHandler(async (req, res) => {
     }
   }
 
-  transaction(() => {
-    db.prepare('DELETE FROM worker_skills WHERE worker_id = ?').run(profile.id);
+  await transaction(async () => {
+    await db.prepare('DELETE FROM worker_skills WHERE worker_id = ?').run(profile.id);
     const insert = db.prepare(
       'INSERT INTO worker_skills (worker_id, skill_id) VALUES (?, ?)'
     );
-    for (const skillId of skillIds) insert.run(profile.id, skillId);
+    for (const skillId of skillIds) await insert.run(profile.id, skillId);
   });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'worker.skills_updated',
     description: `${req.user.fullName} updated their skills`,
@@ -116,13 +116,13 @@ const updateMySkills = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     message: 'Skills updated',
-    data: { skills: getWorkerSkills(req.user.id) },
+    data: { skills: await getWorkerSkills(req.user.id) },
   });
 });
 
 const getPublicWorker = asyncHandler(async (req, res) => {
   const userId = Number(req.params.userId);
-  const row = db
+  const row = await db
     .prepare(
       "SELECT id, full_name, avatar_url, phone, created_at FROM users WHERE id = ? AND role = 'worker'"
     )
@@ -130,7 +130,10 @@ const getPublicWorker = asyncHandler(async (req, res) => {
 
   if (!row) throw ApiError.notFound('Worker not found');
 
-  const bundle = getWorkerBundle(userId);
+  const [bundle, reviews] = await Promise.all([
+    getWorkerBundle(userId),
+    listReviewsForUser(userId, 10),
+  ]);
   res.json({
     success: true,
     data: {
@@ -145,54 +148,60 @@ const getPublicWorker = asyncHandler(async (req, res) => {
       skills: bundle.skills,
       rating: bundle.rating,
       completion: bundle.completion,
-      reviews: listReviewsForUser(userId, 10),
+      reviews,
     },
   });
 });
 
 const getDashboard = asyncHandler(async (req, res) => {
-  const bundle = getWorkerBundle(req.user.id);
   const workerId = req.user.id;
 
-  const stats = db
-    .prepare(
-      `SELECT
-         COUNT(*) AS totalApplications,
-         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-         SUM(CASE WHEN status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
-         SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected
-       FROM applications WHERE worker_id = ? AND status != 'withdrawn'`
-    )
-    .get(workerId);
+  const [
+    bundle,
+    stats,
+    savedRow,
+    unreadRow,
+    recentApplicationRows,
+    recentNotificationRows,
+    recommendedJobs,
+  ] = await Promise.all([
+    getWorkerBundle(workerId),
+    db
+      .prepare(
+        `SELECT
+           COUNT(*) AS "totalApplications",
+           SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+           SUM(CASE WHEN status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
+           SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected
+         FROM applications WHERE worker_id = ? AND status != 'withdrawn'`
+      )
+      .get(workerId),
+    db.prepare('SELECT COUNT(*) AS total FROM saved_jobs WHERE worker_id = ?').get(workerId),
+    db.prepare('SELECT COUNT(*) AS total FROM notifications WHERE user_id = ? AND is_read = 0').get(workerId),
+    db
+      .prepare(
+        `SELECT a.*, j.title AS job_title, j.category AS job_category, j.location_city AS job_city,
+                j.location_area AS job_area, j.salary_amount AS job_salary_amount,
+                j.salary_period AS job_salary_period, j.status AS job_status,
+                j.employer_id AS job_employer_id, ep.business_name, ep.verification_status
+         FROM applications a
+         JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN employer_profiles ep ON ep.user_id = j.employer_id
+         WHERE a.worker_id = ?
+         ORDER BY a.created_at DESC
+         LIMIT 5`
+      )
+      .all(workerId),
+    db
+      .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 5')
+      .all(workerId),
+    getRecommendedJobs(workerId, 6),
+  ]);
 
-  const savedJobs = db
-    .prepare('SELECT COUNT(*) AS total FROM saved_jobs WHERE worker_id = ?')
-    .get(workerId).total;
-
-  const unreadNotifications = db
-    .prepare('SELECT COUNT(*) AS total FROM notifications WHERE user_id = ? AND is_read = 0')
-    .get(workerId).total;
-
-  const recentApplications = db
-    .prepare(
-      `SELECT a.*, j.title AS job_title, j.category AS job_category, j.location_city AS job_city,
-              j.location_area AS job_area, j.salary_amount AS job_salary_amount,
-              j.salary_period AS job_salary_period, j.status AS job_status,
-              j.employer_id AS job_employer_id, ep.business_name, ep.verification_status
-       FROM applications a
-       JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN employer_profiles ep ON ep.user_id = j.employer_id
-       WHERE a.worker_id = ?
-       ORDER BY a.created_at DESC
-       LIMIT 5`
-    )
-    .all(workerId)
-    .map(mapApplication);
-
-  const recentNotifications = db
-    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 5')
-    .all(workerId)
-    .map(mapNotification);
+  const savedJobs = savedRow.total;
+  const unreadNotifications = unreadRow.total;
+  const recentApplications = recentApplicationRows.map(mapApplication);
+  const recentNotifications = recentNotificationRows.map(mapNotification);
 
   res.json({
     success: true,
@@ -209,7 +218,7 @@ const getDashboard = asyncHandler(async (req, res) => {
         savedJobs: Number(savedJobs) || 0,
         unreadNotifications: Number(unreadNotifications) || 0,
       },
-      recommendedJobs: getRecommendedJobs(workerId, 6),
+      recommendedJobs,
       recentApplications,
       recentNotifications,
     },
@@ -218,7 +227,7 @@ const getDashboard = asyncHandler(async (req, res) => {
 
 const getRecommended = asyncHandler(async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 6, 1), 20);
-  res.json({ success: true, data: { jobs: getRecommendedJobs(req.user.id, limit) } });
+  res.json({ success: true, data: { jobs: await getRecommendedJobs(req.user.id, limit) } });
 });
 
 /** Lightweight public directory of workers for employers browsing talent. */
@@ -244,7 +253,7 @@ const listWorkers = asyncHandler(async (req, res) => {
     params.push(`%${skill}%`);
   }
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT u.id, u.full_name, u.avatar_url, wp.city, wp.area, wp.experience_years,
               wp.expected_salary, wp.salary_period
@@ -256,18 +265,26 @@ const listWorkers = asyncHandler(async (req, res) => {
     )
     .all(...params, limit);
 
-  const workers = rows.map((row) => ({
-    id: row.id,
-    fullName: row.full_name,
-    avatarUrl: row.avatar_url,
-    city: row.city,
-    area: row.area,
-    experienceYears: row.experience_years,
-    expectedSalary: row.expected_salary,
-    salaryPeriod: row.salary_period,
-    skills: getWorkerSkills(row.id).map((skill) => skill.name),
-    rating: getRatingSummary(row.id),
-  }));
+  const workers = await Promise.all(
+    rows.map(async (row) => {
+      const [skills, rating] = await Promise.all([
+        getWorkerSkills(row.id),
+        getRatingSummary(row.id),
+      ]);
+      return {
+        id: row.id,
+        fullName: row.full_name,
+        avatarUrl: row.avatar_url,
+        city: row.city,
+        area: row.area,
+        experienceYears: row.experience_years,
+        expectedSalary: row.expected_salary,
+        salaryPeriod: row.salary_period,
+        skills: skills.map((s) => s.name),
+        rating,
+      };
+    })
+  );
 
   res.json({ success: true, data: { workers } });
 });

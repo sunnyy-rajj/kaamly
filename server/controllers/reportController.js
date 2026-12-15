@@ -20,25 +20,25 @@ const createReport = asyncHandler(async (req, res) => {
   let targetUserId = null;
 
   if (targetType === 'job') {
-    const job = db.prepare('SELECT id, title, employer_id FROM jobs WHERE id = ?').get(targetId);
+    const job = await db.prepare('SELECT id, title, employer_id FROM jobs WHERE id = ?').get(targetId);
     if (!job) throw ApiError.notFound('This job could not be found');
     if (job.employer_id === req.user.id) throw ApiError.badRequest('You cannot report your own job');
     targetJobId = job.id;
     targetUserId = job.employer_id;
   } else {
-    const user = db.prepare('SELECT id, full_name FROM users WHERE id = ?').get(targetId);
+    const user = await db.prepare('SELECT id, full_name FROM users WHERE id = ?').get(targetId);
     if (!user) throw ApiError.notFound('This account could not be found');
     if (user.id === req.user.id) throw ApiError.badRequest('You cannot report your own account');
     targetUserId = user.id;
   }
 
   const duplicate = targetJobId
-    ? db
+    ? await db
         .prepare(
           "SELECT id FROM reports WHERE reporter_id = ? AND target_type = 'job' AND target_job_id = ? AND status = 'pending'"
         )
         .get(req.user.id, targetJobId)
-    : db
+    : await db
         .prepare(
           "SELECT id FROM reports WHERE reporter_id = ? AND target_type = 'user' AND target_user_id = ? AND status = 'pending'"
         )
@@ -46,16 +46,16 @@ const createReport = asyncHandler(async (req, res) => {
 
   if (duplicate) throw ApiError.conflict('You have already reported this. Our team is reviewing it.');
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO reports (reporter_id, target_type, target_job_id, target_user_id, reason, details)
        VALUES (?, ?, ?, ?, ?, ?)`
     )
     .run(req.user.id, targetType, targetJobId, targetUserId, reason, details || null);
 
-  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'").all();
+  const admins = await db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'").all();
   for (const admin of admins) {
-    createNotification(admin.id, {
+    await createNotification(admin.id, {
       type: 'report_created',
       title: 'New report submitted',
       body: `${req.user.fullName} reported a ${targetType}`,
@@ -63,7 +63,7 @@ const createReport = asyncHandler(async (req, res) => {
     });
   }
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'report.created',
     description: `${req.user.fullName} reported a ${targetType}`,
@@ -79,7 +79,7 @@ const createReport = asyncHandler(async (req, res) => {
 });
 
 const listMyReports = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare(`${REPORT_SELECT} WHERE r.reporter_id = ? ORDER BY r.created_at DESC`)
     .all(req.user.id);
 

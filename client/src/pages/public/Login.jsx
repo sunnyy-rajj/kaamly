@@ -55,7 +55,8 @@ export default function Login() {
   }, [cooldown]);
 
   const goHome = (data) => {
-    const target = redirect && redirect.startsWith('/') ? redirect : ROLE_HOME[data.user.role];
+    const safeRedirect = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : null;
+    const target = safeRedirect || ROLE_HOME[data.user.role];
     navigate(target, { replace: true });
   };
 
@@ -130,7 +131,6 @@ export default function Login() {
       toast.success(
         data.isNewUser ? 'Account created. Welcome to KAAMLY!' : `Welcome back, ${data.user.fullName.split(' ')[0]}`
       );
-      console.log("Login Success");
       goHome(data);
     } catch (verifyError) {
       setError(getErrorMessage(verifyError, 'Could not check the code'));

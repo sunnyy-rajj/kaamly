@@ -14,8 +14,8 @@ const { logActivity } = require('../services/activityService');
 const supabaseAuth = require('../services/supabaseAuthService');
 
 /** Builds the payload returned by register/login/me so the client has one shape. */
-function buildSession(userId) {
-  const user = db
+async function buildSession(userId) {
+  const user = await db
     .prepare(
       'SELECT id, email, role, full_name, phone, avatar_url, language, status, created_at, updated_at FROM users WHERE id = ?'
     )
@@ -26,7 +26,7 @@ function buildSession(userId) {
   const base = { token: signToken(user), user: mapUser(user) };
 
   if (user.role === 'worker') {
-    const bundle = getWorkerBundle(user.id);
+    const bundle = await getWorkerBundle(user.id);
     return {
       ...base,
       profile: bundle.profile,
@@ -37,7 +37,7 @@ function buildSession(userId) {
   }
 
   if (user.role === 'employer') {
-    const bundle = getEmployerBundle(user.id);
+    const bundle = await getEmployerBundle(user.id);
     return {
       ...base,
       profile: bundle.profile,
@@ -57,7 +57,7 @@ const register = asyncHandler(async (req, res) => {
     throw ApiError.forbidden('Admin accounts cannot be created from the public site');
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (existing) {
     throw ApiError.conflict('An account with this email already exists. Try signing in instead.');
   }
@@ -76,7 +76,7 @@ const register = asyncHandler(async (req, res) => {
 
   const passwordHash = await hashPassword(password);
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO users (email, password_hash, role, full_name, phone, language)
        VALUES (?, ?, ?, ?, ?, ?)`
@@ -86,14 +86,14 @@ const register = asyncHandler(async (req, res) => {
   const userId = Number(result.lastInsertRowid);
 
   if (role === 'worker') {
-    db.prepare('INSERT INTO worker_profiles (user_id) VALUES (?)').run(userId);
+    await db.prepare('INSERT INTO worker_profiles (user_id) VALUES (?)').run(userId);
   } else {
-    db.prepare(
+    await db.prepare(
       'INSERT INTO employer_profiles (user_id, business_name, contact_number) VALUES (?, ?, ?)'
     ).run(userId, null, phone || null);
   }
 
-  createNotification(userId, {
+  await createNotification(userId, {
     type: 'welcome',
     title: 'Welcome to KAAMLY',
     body:
@@ -103,7 +103,7 @@ const register = asyncHandler(async (req, res) => {
     link: role === 'worker' ? '/worker/profile' : '/employer/profile',
   });
 
-  logActivity({
+  await logActivity({
     userId,
     action: 'user.registered',
     description: `${fullName} registered as ${role}`,
@@ -111,13 +111,13 @@ const register = asyncHandler(async (req, res) => {
     entityId: userId,
   });
 
-  res.status(201).json({ success: true, data: buildSession(userId) });
+  res.status(201).json({ success: true, data: await buildSession(userId) });
 });
 
 const login = asyncHandler(async (req, res) => {
   const { email, password } = req.validated;
 
-  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const row = await db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!row) throw ApiError.unauthorized('Email or password is incorrect');
 
   const passwordMatches = await comparePassword(password, row.password_hash);
@@ -127,7 +127,7 @@ const login = asyncHandler(async (req, res) => {
     throw ApiError.forbidden('This account has been blocked. Please contact KAAMLY support.');
   }
 
-  logActivity({
+  await logActivity({
     userId: row.id,
     action: 'user.login',
     description: `${row.full_name} signed in`,
@@ -135,11 +135,11 @@ const login = asyncHandler(async (req, res) => {
     entityId: row.id,
   });
 
-  res.json({ success: true, data: buildSession(row.id) });
+  res.json({ success: true, data: await buildSession(row.id) });
 });
 
 const me = asyncHandler(async (req, res) => {
-  const session = buildSession(req.user.id);
+  const session = await buildSession(req.user.id);
   res.json({ success: true, data: session });
 });
 
@@ -166,20 +166,20 @@ const updateMe = asyncHandler(async (req, res) => {
   updates.push('updated_at = ?');
   params.push(nowIso(), req.user.id);
 
-  db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
 
-  res.json({ success: true, message: 'Account updated', data: buildSession(req.user.id) });
+  res.json({ success: true, message: 'Account updated', data: await buildSession(req.user.id) });
 });
 
 const updatePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.validated;
 
-  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+  const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
   const matches = await comparePassword(currentPassword, row.password_hash);
   if (!matches) throw ApiError.badRequest('Current password is incorrect');
 
   const passwordHash = await hashPassword(newPassword);
-  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
     passwordHash,
     nowIso(),
     req.user.id
@@ -190,16 +190,16 @@ const updatePassword = asyncHandler(async (req, res) => {
 
 const deleteAccount = asyncHandler(async (req, res) => {
   const { password } = req.validated;
-  const row = db.prepare('SELECT password_hash, role FROM users WHERE id = ?').get(req.user.id);
+  const row = await db.prepare('SELECT password_hash, role FROM users WHERE id = ?').get(req.user.id);
 
   if (row.role === 'admin') throw ApiError.forbidden('Admin accounts cannot be deleted here');
 
   const matches = await comparePassword(password, row.password_hash);
   if (!matches) throw ApiError.badRequest('Password is incorrect');
 
-  db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+  await db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
 
-  logActivity({
+  await logActivity({
     userId: null,
     action: 'user.deleted',
     description: `${req.user.fullName} deleted their account`,

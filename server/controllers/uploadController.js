@@ -7,7 +7,7 @@ const { removeUploadedFile } = require('../middleware/upload');
 const uploadAvatar = asyncHandler(async (req, res) => {
   const previous = req.user.avatarUrl;
 
-  db.prepare('UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?').run(
     req.file.url,
     nowIso(),
     req.user.id
@@ -24,10 +24,10 @@ const uploadAvatar = asyncHandler(async (req, res) => {
 
 /** Business logo for an employer profile. */
 const uploadLogo = asyncHandler(async (req, res) => {
-  const profile = db.prepare('SELECT logo_url FROM employer_profiles WHERE user_id = ?').get(req.user.id);
+  const profile = await db.prepare('SELECT logo_url FROM employer_profiles WHERE user_id = ?').get(req.user.id);
   if (!profile) throw ApiError.notFound('Employer profile not found');
 
-  db.prepare('UPDATE employer_profiles SET logo_url = ?, updated_at = ? WHERE user_id = ?').run(
+  await db.prepare('UPDATE employer_profiles SET logo_url = ?, updated_at = ? WHERE user_id = ?').run(
     req.file.url,
     nowIso(),
     req.user.id

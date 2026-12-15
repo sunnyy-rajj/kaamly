@@ -2,12 +2,12 @@ const { db } = require('../database');
 const { mapWorkerProfile } = require('../utils/mappers');
 
 /** Attaches a `skills` array to each job row. */
-function attachSkills(jobs) {
+async function attachSkills(jobs) {
   if (!jobs || jobs.length === 0) return [];
 
   const ids = jobs.map((job) => job.id);
   const placeholders = ids.map(() => '?').join(',');
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT js.job_id, s.id, s.name, s.category
        FROM job_skills js
@@ -27,11 +27,11 @@ function attachSkills(jobs) {
 }
 
 /** Loads a worker profile, skills and skill categories for matching. */
-function getWorkerSkillContext(userId) {
-  const profileRow = db.prepare('SELECT * FROM worker_profiles WHERE user_id = ?').get(userId);
+async function getWorkerSkillContext(userId) {
+  const profileRow = await db.prepare('SELECT * FROM worker_profiles WHERE user_id = ?').get(userId);
   if (!profileRow) return null;
 
-  const skills = db
+  const skills = await db
     .prepare(
       `SELECT s.id, s.name, s.category, ws.experience_years
        FROM worker_skills ws
@@ -49,13 +49,13 @@ function getWorkerSkillContext(userId) {
 }
 
 /** Loads the skill list attached to one worker, using the user id. */
-function getWorkerSkills(userId) {
-  const profileRow = db.prepare('SELECT id FROM worker_profiles WHERE user_id = ?').get(userId);
+async function getWorkerSkills(userId) {
+  const profileRow = await db.prepare('SELECT id FROM worker_profiles WHERE user_id = ?').get(userId);
   if (!profileRow) return [];
 
   return db
     .prepare(
-      `SELECT s.id, s.name, s.category, ws.experience_years as experienceYears
+      `SELECT s.id, s.name, s.category, ws.experience_years as "experienceYears"
        FROM worker_skills ws
        JOIN skills s ON s.id = ws.skill_id
        WHERE ws.worker_id = ?

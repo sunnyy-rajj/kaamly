@@ -40,12 +40,12 @@ const searchJobs = asyncHandler(async (req, res) => {
     maxSalary: req.query.maxSalary ? Number(req.query.maxSalary) : undefined,
   };
 
-  const { items, total } = listJobs(filters, pagination);
+  const { items, total } = await listJobs(filters, pagination);
 
   let jobs = items;
   let context = null;
   if (req.user && req.user.role === 'worker') {
-    context = getWorkerSkillContext(req.user.id);
+    context = await getWorkerSkillContext(req.user.id);
   }
 
   if (context) {
@@ -72,37 +72,34 @@ const searchJobs = asyncHandler(async (req, res) => {
 
 /** Single job with employer info, skills, worker state and similar jobs. */
 const getJob = asyncHandler(async (req, res) => {
-  const row = getJobRow(Number(req.params.id));
+  const row = await getJobRow(Number(req.params.id));
   if (!row) throw ApiError.notFound('This job could not be found');
 
-  const [withSkills] = attachSkills([row]);
+  const [withSkills] = await attachSkills([row]);
   const job = mapJob(withSkills, withSkills.skills);
 
-  const employerProfile = db
-    .prepare('SELECT * FROM employer_profiles WHERE user_id = ?')
-    .get(job.employerId);
-
-  const employerJobCounts = db
-    .prepare(
-      `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open,
-              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
-       FROM jobs WHERE employer_id = ?`
-    )
-    .get(job.employerId);
-
-  const workerState =
+  const [employerProfile, employerJobCounts, workerState, similarRows, employerRating] = await Promise.all([
+    db.prepare('SELECT * FROM employer_profiles WHERE user_id = ?').get(job.employerId),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
+         FROM jobs WHERE employer_id = ?`
+      )
+      .get(job.employerId),
     req.user && req.user.role === 'worker'
       ? getWorkerJobState(job.id, req.user.id)
-      : { hasApplied: false, applicationStatus: null, applicationId: null, isSaved: false };
+      : Promise.resolve({ hasApplied: false, applicationStatus: null, applicationId: null, isSaved: false }),
+    db
+      .prepare(
+        `${JOB_SELECT} WHERE j.status = 'open' AND j.id != ? AND j.category = ? ORDER BY j.created_at DESC LIMIT 3`
+      )
+      .all(job.id, job.category),
+    getRatingSummary(job.employerId),
+  ]);
 
-  const similarRows = db
-    .prepare(
-      `${JOB_SELECT} WHERE j.status = 'open' AND j.id != ? AND j.category = ? ORDER BY j.created_at DESC LIMIT 3`
-    )
-    .all(job.id, job.category);
-
-  const similar = attachSkills(similarRows).map((similarRow) => mapJob(similarRow, similarRow.skills));
+  const similar = (await attachSkills(similarRows)).map((similarRow) => mapJob(similarRow, similarRow.skills));
 
   res.json({
     success: true,
@@ -111,7 +108,7 @@ const getJob = asyncHandler(async (req, res) => {
       employer: {
         ...job.employer,
         profile: mapEmployerProfile(employerProfile),
-        rating: getRatingSummary(job.employerId),
+        rating: employerRating,
         jobCounts: {
           total: Number(employerJobCounts?.total) || 0,
           open: Number(employerJobCounts?.open) || 0,
@@ -125,10 +122,10 @@ const getJob = asyncHandler(async (req, res) => {
   });
 });
 
-const replaceJobSkills = (jobId, skillIds) => {
-  db.prepare('DELETE FROM job_skills WHERE job_id = ?').run(jobId);
+const replaceJobSkills = async (jobId, skillIds) => {
+  await db.prepare('DELETE FROM job_skills WHERE job_id = ?').run(jobId);
   const insert = db.prepare('INSERT INTO job_skills (job_id, skill_id) VALUES (?, ?)');
-  for (const skillId of skillIds) insert.run(jobId, skillId);
+  for (const skillId of skillIds) await insert.run(jobId, skillId);
 };
 
 const createJob = asyncHandler(async (req, res) => {
@@ -141,11 +138,11 @@ const createJob = asyncHandler(async (req, res) => {
   const skillIds = values.skillIds || [];
   if (skillIds.length > 0) {
     const placeholders = skillIds.map(() => '?').join(',');
-    const found = db.prepare(`SELECT id FROM skills WHERE id IN (${placeholders})`).all(...skillIds);
+    const found = await db.prepare(`SELECT id FROM skills WHERE id IN (${placeholders})`).all(...skillIds);
     if (found.length !== skillIds.length) throw ApiError.badRequest('Some selected skills are invalid');
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO jobs (employer_id, title, description, category, salary_amount, salary_period,
                          location_city, location_area, pincode, workers_required, duration, joining_date)
@@ -167,12 +164,12 @@ const createJob = asyncHandler(async (req, res) => {
     );
 
   const jobId = Number(result.lastInsertRowid);
-  replaceJobSkills(jobId, skillIds);
+  await replaceJobSkills(jobId, skillIds);
 
   // Tell nearby workers with matching skills about the new job.
-  notifyMatchingWorkers({ id: jobId, title: values.title, location_city: values.city, location_area: values.area });
+  await notifyMatchingWorkers({ id: jobId, title: values.title, location_city: values.city, location_area: values.area });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'job.created',
     description: `${req.user.fullName} posted a job: ${values.title}`,
@@ -180,8 +177,8 @@ const createJob = asyncHandler(async (req, res) => {
     entityId: jobId,
   });
 
-  const row = getJobRow(jobId);
-  const [withSkills] = attachSkills([row]);
+  const row = await getJobRow(jobId);
+  const [withSkills] = await attachSkills([row]);
 
   res.status(201).json({
     success: true,
@@ -192,7 +189,7 @@ const createJob = asyncHandler(async (req, res) => {
 
 const updateJob = asyncHandler(async (req, res) => {
   const jobId = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const existing = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!existing) throw ApiError.notFound('This job could not be found');
 
   if (existing.employer_id !== req.user.id && req.user.role !== 'admin') {
@@ -231,7 +228,7 @@ const updateJob = asyncHandler(async (req, res) => {
     const skillIds = values.skillIds;
     if (skillIds.length > 0) {
       const placeholders = skillIds.map(() => '?').join(',');
-      const found = db.prepare(`SELECT id FROM skills WHERE id IN (${placeholders})`).all(...skillIds);
+      const found = await db.prepare(`SELECT id FROM skills WHERE id IN (${placeholders})`).all(...skillIds);
       if (found.length !== skillIds.length) throw ApiError.badRequest('Some selected skills are invalid');
     }
   }
@@ -239,15 +236,15 @@ const updateJob = asyncHandler(async (req, res) => {
   if (updates.length > 0) {
     updates.push('updated_at = ?');
     params.push(nowIso(), jobId);
-    db.prepare(`UPDATE jobs SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+    await db.prepare(`UPDATE jobs SET ${updates.join(', ')} WHERE id = ?`).run(...params);
   }
 
-  if (values.skillIds !== undefined) replaceJobSkills(jobId, values.skillIds);
+  if (values.skillIds !== undefined) await replaceJobSkills(jobId, values.skillIds);
 
-  const row = getJobRow(jobId);
-  const [withSkills] = attachSkills([row]);
+  const row = await getJobRow(jobId);
+  const [withSkills] = await attachSkills([row]);
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'job.updated',
     description: `${req.user.fullName} updated the job: ${row.title}`,
@@ -264,16 +261,16 @@ const updateJob = asyncHandler(async (req, res) => {
 
 const deleteJob = asyncHandler(async (req, res) => {
   const jobId = Number(req.params.id);
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('This job could not be found');
 
   if (job.employer_id !== req.user.id && req.user.role !== 'admin') {
     throw ApiError.forbidden('You can only delete jobs you posted');
   }
 
-  db.prepare('DELETE FROM jobs WHERE id = ?').run(jobId);
+  await db.prepare('DELETE FROM jobs WHERE id = ?').run(jobId);
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'job.deleted',
     description: `${req.user.fullName} deleted the job: ${job.title}`,
@@ -287,22 +284,22 @@ const deleteJob = asyncHandler(async (req, res) => {
 const updateJobStatus = asyncHandler(async (req, res) => {
   const jobId = Number(req.params.id);
   const { status } = req.validated;
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('This job could not be found');
 
   if (job.employer_id !== req.user.id && req.user.role !== 'admin') {
     throw ApiError.forbidden('You can only update jobs you posted');
   }
 
-  db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), jobId);
+  await db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), jobId);
 
   if (status === 'completed') {
-    const accepted = db
+    const accepted = await db
       .prepare("SELECT worker_id FROM applications WHERE job_id = ? AND status = 'accepted'")
       .all(jobId);
 
     for (const worker of accepted) {
-      createNotification(worker.worker_id, {
+      await createNotification(worker.worker_id, {
         type: 'job_completed',
         title: 'Work completed — leave a review',
         body: `${job.title} was marked completed. Share your experience with the employer.`,
@@ -311,7 +308,7 @@ const updateJobStatus = asyncHandler(async (req, res) => {
     }
   }
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'job.status_changed',
     description: `${req.user.fullName} marked ${job.title} as ${status}`,
@@ -329,28 +326,29 @@ const listMyJobs = asyncHandler(async (req, res) => {
   const where = status ? 'WHERE j.employer_id = ? AND j.status = ?' : 'WHERE j.employer_id = ?';
   const params = status ? [req.user.id, status] : [req.user.id];
 
-  const rows = db
-    .prepare(`${JOB_SELECT} ${where} ORDER BY j.created_at DESC LIMIT ? OFFSET ?`)
-    .all(...params, pagination.limit, pagination.offset);
+  const [rows, totalRow] = await Promise.all([
+    db
+      .prepare(`${JOB_SELECT} ${where} ORDER BY j.created_at DESC LIMIT ? OFFSET ?`)
+      .all(...params, pagination.limit, pagination.offset),
+    db.prepare(`SELECT COUNT(*) AS total FROM jobs j ${where}`).get(...params),
+  ]);
 
-  const total = db.prepare(`SELECT COUNT(*) AS total FROM jobs j ${where}`).get(...params).total;
+  const jobs = (await attachSkills(rows)).map((row) => mapJob(row, row.skills));
 
-  const jobs = attachSkills(rows).map((row) => mapJob(row, row.skills));
-
-  res.json({ success: true, data: { jobs, pagination: buildMeta(pagination, total) } });
+  res.json({ success: true, data: { jobs, pagination: buildMeta(pagination, totalRow.total) } });
 });
 
 /** Applicants for one of the employer's jobs, with worker profile details. */
 const listApplicants = asyncHandler(async (req, res) => {
   const jobId = Number(req.params.id);
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('This job could not be found');
 
   if (job.employer_id !== req.user.id && req.user.role !== 'admin') {
     throw ApiError.forbidden('You can only view applicants for your own jobs');
   }
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT a.*, u.full_name AS worker_name, u.email AS worker_email, u.phone AS worker_phone,
               u.avatar_url AS worker_avatar, wp.city AS worker_city, wp.area AS worker_area,
@@ -366,13 +364,19 @@ const listApplicants = asyncHandler(async (req, res) => {
     )
     .all(jobId);
 
-  const applications = rows.map((row) => {
-    const application = mapApplication(row);
-    application.worker.bio = row.worker_bio;
-    application.worker.skills = getWorkerSkills(row.worker_id);
-    application.worker.rating = getRatingSummary(row.worker_id);
-    return application;
-  });
+  const applications = await Promise.all(
+    rows.map(async (row) => {
+      const application = mapApplication(row);
+      application.worker.bio = row.worker_bio;
+      const [skills, rating] = await Promise.all([
+        getWorkerSkills(row.worker_id),
+        getRatingSummary(row.worker_id),
+      ]);
+      application.worker.skills = skills;
+      application.worker.rating = rating;
+      return application;
+    })
+  );
 
   res.json({
     success: true,
@@ -398,7 +402,7 @@ const listApplicants = asyncHandler(async (req, res) => {
 
 /** Categories with live counts, used by the homepage category grid. */
 const categorySummary = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare("SELECT category, COUNT(*) AS total FROM jobs WHERE status = 'open' GROUP BY category")
     .all();
   const counts = new Map(rows.map((row) => [row.category, Number(row.total)]));

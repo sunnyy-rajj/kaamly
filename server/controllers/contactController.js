@@ -7,15 +7,15 @@ const { logActivity } = require('../services/activityService');
 const sendContactMessage = asyncHandler(async (req, res) => {
   const { name, email, phone, subject, message } = req.validated;
 
-  const result = db
+  const result = await db
     .prepare(
       'INSERT INTO contact_messages (name, email, phone, subject, message) VALUES (?, ?, ?, ?, ?)'
     )
     .run(name, email, phone || null, subject, message);
 
-  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'").all();
+  const admins = await db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'").all();
   for (const admin of admins) {
-    createNotification(admin.id, {
+    await createNotification(admin.id, {
       type: 'contact_message',
       title: 'New contact message',
       body: `${name}: ${subject}`,
@@ -23,7 +23,7 @@ const sendContactMessage = asyncHandler(async (req, res) => {
     });
   }
 
-  logActivity({
+  await logActivity({
     userId: null,
     action: 'contact.message',
     description: `${name} sent a contact message`,

@@ -122,15 +122,15 @@ function addMatchScores(context, jobs) {
 }
 
 /** Recommended open jobs for a worker, highest match first. */
-function getRecommendedJobs(userId, limit = 6) {
-  const context = getWorkerSkillContext(userId);
+async function getRecommendedJobs(userId, limit = 6) {
+  const context = await getWorkerSkillContext(userId);
   if (!context) return [];
 
-  const rows = db
+  const rows = await db
     .prepare(`${JOB_SELECT} WHERE j.status = 'open' ORDER BY j.created_at DESC LIMIT 120`)
     .all();
 
-  const withSkills = attachSkills(rows);
+  const withSkills = await attachSkills(rows);
   const scored = addMatchScores(context, withSkills)
     .filter((job) => job.match && job.match.score > 0)
     .sort((a, b) => b.match.score - a.match.score || new Date(b.created_at) - new Date(a.created_at))

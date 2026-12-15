@@ -3,8 +3,8 @@ const { mapUser, mapWorkerProfile, mapEmployerProfile } = require('../utils/mapp
 const { getWorkerSkills } = require('./skillService');
 
 /** Rating summary for any user id. */
-function getRatingSummary(userId) {
-  const row = db
+async function getRatingSummary(userId) {
+  const row = await db
     .prepare('SELECT ROUND(AVG(rating), 1) AS average, COUNT(*) AS total FROM reviews WHERE reviewee_id = ?')
     .get(userId);
   return {
@@ -38,19 +38,18 @@ function calculateWorkerCompletion(user, profile, skills) {
 }
 
 /** Full worker bundle: account, profile, skills, rating and completion. */
-function getWorkerBundle(userId) {
-  const userRow = db
+async function getWorkerBundle(userId) {
+  const userRow = await db
     .prepare(
       'SELECT id, email, role, full_name, phone, avatar_url, language, status, created_at, updated_at FROM users WHERE id = ?'
     )
     .get(userId);
   if (!userRow) return null;
 
-  const profileRow = db.prepare('SELECT * FROM worker_profiles WHERE user_id = ?').get(userId);
+  const profileRow = await db.prepare('SELECT * FROM worker_profiles WHERE user_id = ?').get(userId);
   const user = mapUser(userRow);
   const profile = mapWorkerProfile(profileRow);
-  const skills = getWorkerSkills(userId);
-  const rating = getRatingSummary(userId);
+  const [skills, rating] = await Promise.all([getWorkerSkills(userId), getRatingSummary(userId)]);
 
   return {
     user,
@@ -62,28 +61,30 @@ function getWorkerBundle(userId) {
 }
 
 /** Full employer bundle: account, business profile and rating. */
-function getEmployerBundle(userId) {
-  const userRow = db
+async function getEmployerBundle(userId) {
+  const userRow = await db
     .prepare(
       'SELECT id, email, role, full_name, phone, avatar_url, language, status, created_at, updated_at FROM users WHERE id = ?'
     )
     .get(userId);
   if (!userRow) return null;
 
-  const profileRow = db.prepare('SELECT * FROM employer_profiles WHERE user_id = ?').get(userId);
+  const [profileRow, rating, jobCounts] = await Promise.all([
+    db.prepare('SELECT * FROM employer_profiles WHERE user_id = ?').get(userId),
+    getRatingSummary(userId),
+    db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open,
+           SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
+         FROM jobs WHERE employer_id = ?`
+      )
+      .get(userId),
+  ]);
+
   const user = mapUser(userRow);
   const profile = mapEmployerProfile(profileRow);
-  const rating = getRatingSummary(userId);
-
-  const jobCounts = db
-    .prepare(
-      `SELECT
-         COUNT(*) AS total,
-         SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open,
-         SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
-       FROM jobs WHERE employer_id = ?`
-    )
-    .get(userId);
 
   return {
     user,

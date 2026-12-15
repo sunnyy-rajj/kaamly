@@ -4,9 +4,9 @@ const { db } = require('../database');
  * Creates an in-app notification.
  * Never throws: a failed notification should not fail the main action.
  */
-function createNotification(userId, { type, title, body = null, link = null }) {
+async function createNotification(userId, { type, title, body = null, link = null }) {
   try {
-    const result = db
+    const result = await db
       .prepare(
         `INSERT INTO notifications (user_id, type, title, body, link)
          VALUES (?, ?, ?, ?, ?)`
@@ -24,8 +24,8 @@ function createNotification(userId, { type, title, body = null, link = null }) {
  * same city, or at least one overlapping skill. Capped so a single job post
  * cannot flood the notification table.
  */
-function notifyMatchingWorkers(job, limit = 25) {
-  const workers = db
+async function notifyMatchingWorkers(job, limit = 25) {
+  const workers = await db
     .prepare(
       `SELECT DISTINCT u.id
        FROM users u
@@ -46,7 +46,7 @@ function notifyMatchingWorkers(job, limit = 25) {
     .all(job.location_city || '', job.id, limit);
 
   for (const worker of workers) {
-    createNotification(worker.id, {
+    await createNotification(worker.id, {
       type: 'job_match',
       title: 'New job near you',
       body: `${job.title} in ${job.location_area || job.location_city}`,

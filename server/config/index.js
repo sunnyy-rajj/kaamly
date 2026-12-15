@@ -11,6 +11,7 @@ const config = {
   port: Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 5000,
   jwtSecret: process.env.JWT_SECRET || 'kaamly-local-development-secret-change-me',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
+  databaseUrl: process.env.DATABASE_URL || '',
   dbFile: process.env.DB_FILE || path.join(rootDir, 'database', 'kaamly.db'),
   uploadDir: process.env.UPLOAD_DIR
     ? path.resolve(process.env.UPLOAD_DIR)

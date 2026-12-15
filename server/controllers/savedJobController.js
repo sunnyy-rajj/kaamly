@@ -6,7 +6,7 @@ const { attachSkills } = require('../services/skillService');
 const { JOB_COLUMNS } = require('../services/jobService');
 
 const listSavedJobs = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT ${JOB_COLUMNS}
        FROM saved_jobs sj
@@ -18,21 +18,21 @@ const listSavedJobs = asyncHandler(async (req, res) => {
     )
     .all(req.user.id);
 
-  const jobs = attachSkills(rows).map((row) => mapJob(row, row.skills));
+  const jobs = (await attachSkills(rows)).map((row) => mapJob(row, row.skills));
   res.json({ success: true, data: { jobs } });
 });
 
 const saveJob = asyncHandler(async (req, res) => {
   const jobId = req.validated.jobId;
-  const job = db.prepare('SELECT id, title FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT id, title FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('This job could not be found');
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT id FROM saved_jobs WHERE worker_id = ? AND job_id = ?')
     .get(req.user.id, jobId);
 
   if (!existing) {
-    db.prepare('INSERT INTO saved_jobs (worker_id, job_id) VALUES (?, ?)').run(req.user.id, jobId);
+    await db.prepare('INSERT INTO saved_jobs (worker_id, job_id) VALUES (?, ?)').run(req.user.id, jobId);
   }
 
   res.status(201).json({ success: true, message: 'Job saved', data: { saved: true } });
@@ -40,7 +40,7 @@ const saveJob = asyncHandler(async (req, res) => {
 
 const removeSavedJob = asyncHandler(async (req, res) => {
   const jobId = Number(req.params.jobId);
-  const result = db
+  const result = await db
     .prepare('DELETE FROM saved_jobs WHERE worker_id = ? AND job_id = ?')
     .run(req.user.id, jobId);
 

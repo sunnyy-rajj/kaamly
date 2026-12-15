@@ -11,7 +11,7 @@ const { logActivity } = require('../services/activityService');
 const { REVIEW_SELECT } = require('../services/reviewService');
 
 const stats = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: getAdminStats() });
+  res.json({ success: true, data: await getAdminStats() });
 });
 
 /** All workers / employers with moderation counts. */
@@ -43,29 +43,32 @@ const listUsers = asyncHandler(async (req, res) => {
 
   const where = `WHERE ${clauses.join(' AND ')}`;
 
-  const rows = db
-    .prepare(
-      `SELECT u.id, u.email, u.role, u.full_name, u.phone, u.avatar_url, u.status, u.created_at,
-              ep.business_name, ep.city AS employer_city, ep.verification_status,
-              wp.city AS worker_city, wp.area AS worker_area,
-              (SELECT COUNT(*) FROM applications a WHERE a.worker_id = u.id) AS applications_count,
-              (SELECT COUNT(*) FROM jobs j WHERE j.employer_id = u.id) AS jobs_count
-       FROM users u
-       LEFT JOIN employer_profiles ep ON ep.user_id = u.id
-       LEFT JOIN worker_profiles wp ON wp.user_id = u.id
-       ${where}
-       ORDER BY u.created_at DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...params, pagination.limit, pagination.offset);
+  const [rows, totalRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT u.id, u.email, u.role, u.full_name, u.phone, u.avatar_url, u.status, u.created_at,
+                ep.business_name, ep.city AS employer_city, ep.verification_status,
+                wp.city AS worker_city, wp.area AS worker_area,
+                (SELECT COUNT(*) FROM applications a WHERE a.worker_id = u.id) AS applications_count,
+                (SELECT COUNT(*) FROM jobs j WHERE j.employer_id = u.id) AS jobs_count
+         FROM users u
+         LEFT JOIN employer_profiles ep ON ep.user_id = u.id
+         LEFT JOIN worker_profiles wp ON wp.user_id = u.id
+         ${where}
+         ORDER BY u.created_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, pagination.limit, pagination.offset),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total FROM users u
+         LEFT JOIN employer_profiles ep ON ep.user_id = u.id
+         ${where}`
+      )
+      .get(...params),
+  ]);
 
-  const total = db
-    .prepare(
-      `SELECT COUNT(*) AS total FROM users u
-       LEFT JOIN employer_profiles ep ON ep.user_id = u.id
-       ${where}`
-    )
-    .get(...params).total;
+  const total = totalRow.total;
 
   const users = rows.map((row) => ({
     id: row.id,
@@ -92,14 +95,14 @@ const updateUserStatus = asyncHandler(async (req, res) => {
   const userId = Number(req.params.id);
   const { status } = req.validated;
 
-  const user = db.prepare('SELECT id, role, full_name, status FROM users WHERE id = ?').get(userId);
+  const user = await db.prepare('SELECT id, role, full_name, status FROM users WHERE id = ?').get(userId);
   if (!user) throw ApiError.notFound('User not found');
   if (user.role === 'admin') throw ApiError.forbidden('Admin accounts cannot be blocked');
   if (user.id === req.user.id) throw ApiError.forbidden('You cannot change your own status');
 
-  db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), userId);
+  await db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), userId);
 
-  createNotification(userId, {
+  await createNotification(userId, {
     type: 'account_status',
     title: status === 'blocked' ? 'Account blocked' : 'Account restored',
     body:
@@ -109,7 +112,7 @@ const updateUserStatus = asyncHandler(async (req, res) => {
     link: '/',
   });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: status === 'blocked' ? 'admin.user_blocked' : 'admin.user_unblocked',
     description: `${user.full_name} was ${status === 'blocked' ? 'blocked' : 'unblocked'} by an admin`,
@@ -141,39 +144,38 @@ const listJobs = asyncHandler(async (req, res) => {
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 
-  const rows = db
-    .prepare(`${JOB_SELECT} ${where} ORDER BY j.created_at DESC LIMIT ? OFFSET ?`)
-    .all(...params, pagination.limit, pagination.offset);
+  const [rows, totalRow] = await Promise.all([
+    db
+      .prepare(`${JOB_SELECT} ${where} ORDER BY j.created_at DESC LIMIT ? OFFSET ?`)
+      .all(...params, pagination.limit, pagination.offset),
+    db.prepare(`SELECT COUNT(*) AS total ${JOB_FROM} ${where}`).get(...params),
+  ]);
 
-  const total = db
-    .prepare(`SELECT COUNT(*) AS total ${JOB_FROM} ${where}`)
-    .get(...params).total;
+  const jobs = (await attachSkills(rows)).map((row) => mapJob(row, row.skills));
 
-  const jobs = attachSkills(rows).map((row) => mapJob(row, row.skills));
-
-  res.json({ success: true, data: { jobs, pagination: buildMeta(pagination, total) } });
+  res.json({ success: true, data: { jobs, pagination: buildMeta(pagination, totalRow.total) } });
 });
 
 /** Removes a fake or inappropriate job post. */
 const removeJob = asyncHandler(async (req, res) => {
   const jobId = Number(req.params.id);
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('Job not found');
 
-  db.prepare(
+  await db.prepare(
     "UPDATE reports SET status = 'resolved', admin_note = COALESCE(admin_note, 'Job removed by moderator'), resolved_by = ?, resolved_at = ? WHERE target_job_id = ? AND status = 'pending'"
   ).run(req.user.id, nowIso(), jobId);
 
-  db.prepare('DELETE FROM jobs WHERE id = ?').run(jobId);
+  await db.prepare('DELETE FROM jobs WHERE id = ?').run(jobId);
 
-  createNotification(job.employer_id, {
+  await createNotification(job.employer_id, {
     type: 'job_removed',
     title: 'Job post removed',
     body: `Your job "${job.title}" was removed by a moderator for violating our guidelines.`,
     link: '/employer/jobs',
   });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'admin.job_removed',
     description: `Admin removed the job: ${job.title}`,
@@ -201,36 +203,37 @@ const listApplications = asyncHandler(async (req, res) => {
 
   const where = `WHERE ${clauses.join(' AND ')}`;
 
-  const rows = db
-    .prepare(
-      `SELECT a.*, j.title AS job_title, j.category AS job_category, j.location_city AS job_city,
-              j.location_area AS job_area, j.salary_amount AS job_salary_amount,
-              j.salary_period AS job_salary_period, j.status AS job_status, j.employer_id AS job_employer_id,
-              ep.business_name, ep.verification_status,
-              u.full_name AS worker_name, u.email AS worker_email, u.phone AS worker_phone,
-              u.avatar_url AS worker_avatar
-       FROM applications a
-       JOIN jobs j ON j.id = a.job_id
-       JOIN users u ON u.id = a.worker_id
-       LEFT JOIN employer_profiles ep ON ep.user_id = j.employer_id
-       ${where}
-       ORDER BY a.created_at DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...params, pagination.limit, pagination.offset);
-
-  const total = db
-    .prepare(
-      `SELECT COUNT(*) AS total FROM applications a
-       JOIN jobs j ON j.id = a.job_id
-       JOIN users u ON u.id = a.worker_id
-       ${where}`
-    )
-    .get(...params).total;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT a.*, j.title AS job_title, j.category AS job_category, j.location_city AS job_city,
+                j.location_area AS job_area, j.salary_amount AS job_salary_amount,
+                j.salary_period AS job_salary_period, j.status AS job_status, j.employer_id AS job_employer_id,
+                ep.business_name, ep.verification_status,
+                u.full_name AS worker_name, u.email AS worker_email, u.phone AS worker_phone,
+                u.avatar_url AS worker_avatar
+         FROM applications a
+         JOIN jobs j ON j.id = a.job_id
+         JOIN users u ON u.id = a.worker_id
+         LEFT JOIN employer_profiles ep ON ep.user_id = j.employer_id
+         ${where}
+         ORDER BY a.created_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, pagination.limit, pagination.offset),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total FROM applications a
+         JOIN jobs j ON j.id = a.job_id
+         JOIN users u ON u.id = a.worker_id
+         ${where}`
+      )
+      .get(...params),
+  ]);
 
   res.json({
     success: true,
-    data: { applications: rows.map(mapApplication), pagination: buildMeta(pagination, total) },
+    data: { applications: rows.map(mapApplication), pagination: buildMeta(pagination, totalRow.total) },
   });
 });
 
@@ -250,26 +253,28 @@ const listReports = asyncHandler(async (req, res) => {
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 
-  const rows = db
-    .prepare(
-      `SELECT r.*, rep.full_name AS reporter_name, rep.role AS reporter_role,
-              j.title AS target_job_title, tu.full_name AS target_user_name
-       FROM reports r
-       JOIN users rep ON rep.id = r.reporter_id
-       LEFT JOIN jobs j ON j.id = r.target_job_id
-       LEFT JOIN users tu ON tu.id = r.target_user_id
-       ${where}
-       ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...params, pagination.limit, pagination.offset);
+  const [rows, totalRow, countRows] = await Promise.all([
+    db
+      .prepare(
+        `SELECT r.*, rep.full_name AS reporter_name, rep.role AS reporter_role,
+                j.title AS target_job_title, tu.full_name AS target_user_name
+         FROM reports r
+         JOIN users rep ON rep.id = r.reporter_id
+         LEFT JOIN jobs j ON j.id = r.target_job_id
+         LEFT JOIN users tu ON tu.id = r.target_user_id
+         ${where}
+         ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, pagination.limit, pagination.offset),
+    db.prepare(`SELECT COUNT(*) AS total FROM reports r ${where}`).get(...params),
+    db.prepare('SELECT status, COUNT(*) AS total FROM reports GROUP BY status').all(),
+  ]);
 
-  const total = db.prepare(`SELECT COUNT(*) AS total FROM reports r ${where}`).get(...params).total;
-
-  const counts = db
-    .prepare('SELECT status, COUNT(*) AS total FROM reports GROUP BY status')
-    .all()
-    .reduce((accumulator, row) => ({ ...accumulator, [row.status]: Number(row.total) }), {});
+  const counts = countRows.reduce(
+    (accumulator, row) => ({ ...accumulator, [row.status]: Number(row.total) }),
+    {}
+  );
 
   res.json({
     success: true,
@@ -280,7 +285,7 @@ const listReports = asyncHandler(async (req, res) => {
         resolved: counts.resolved || 0,
         dismissed: counts.dismissed || 0,
       },
-      pagination: buildMeta(pagination, total),
+      pagination: buildMeta(pagination, totalRow.total),
     },
   });
 });
@@ -290,18 +295,18 @@ const resolveReport = asyncHandler(async (req, res) => {
   const reportId = Number(req.params.id);
   const { status, adminNote, removeJob: shouldRemoveJob } = req.validated;
 
-  const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId);
+  const report = await db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId);
   if (!report) throw ApiError.notFound('Report not found');
   if (report.status !== 'pending') throw ApiError.badRequest('This report is already closed');
 
-  db.prepare(
+  await db.prepare(
     'UPDATE reports SET status = ?, admin_note = ?, resolved_by = ?, resolved_at = ? WHERE id = ?'
   ).run(status, adminNote || null, req.user.id, nowIso(), reportId);
 
   if (shouldRemoveJob && report.target_job_id) {
-    const job = db.prepare('SELECT title FROM jobs WHERE id = ?').get(report.target_job_id);
-    db.prepare('DELETE FROM jobs WHERE id = ?').run(report.target_job_id);
-    logActivity({
+    const job = await db.prepare('SELECT title FROM jobs WHERE id = ?').get(report.target_job_id);
+    await db.prepare('DELETE FROM jobs WHERE id = ?').run(report.target_job_id);
+    await logActivity({
       userId: req.user.id,
       action: 'admin.job_removed',
       description: `Admin removed reported job: ${job ? job.title : report.target_job_id}`,
@@ -311,7 +316,7 @@ const resolveReport = asyncHandler(async (req, res) => {
   }
 
   if (report.target_user_id) {
-    createNotification(report.target_user_id, {
+    await createNotification(report.target_user_id, {
       type: 'report_resolved',
       title: 'Report reviewed',
       body:
@@ -322,7 +327,7 @@ const resolveReport = asyncHandler(async (req, res) => {
     });
   }
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'admin.report_resolved',
     description: `Admin marked a report as ${status}`,
@@ -338,10 +343,10 @@ const setVerification = asyncHandler(async (req, res) => {
   const employerId = Number(req.params.id);
   const { status, note } = req.validated;
 
-  const profile = db.prepare('SELECT * FROM employer_profiles WHERE user_id = ?').get(employerId);
+  const profile = await db.prepare('SELECT * FROM employer_profiles WHERE user_id = ?').get(employerId);
   if (!profile) throw ApiError.notFound('Employer profile not found');
 
-  db.prepare(
+  await db.prepare(
     `UPDATE employer_profiles
      SET verification_status = ?, verification_note = ?, verified_at = ?, updated_at = ?
      WHERE user_id = ?`
@@ -353,7 +358,7 @@ const setVerification = asyncHandler(async (req, res) => {
     employerId
   );
 
-  createNotification(employerId, {
+  await createNotification(employerId, {
     type: 'verification_update',
     title: status === 'verified' ? 'Business verified' : 'Verification not approved',
     body:
@@ -363,7 +368,7 @@ const setVerification = asyncHandler(async (req, res) => {
     link: '/employer/profile',
   });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'admin.verification_reviewed',
     description: `Admin marked employer ${profile.business_name || employerId} as ${status}`,
@@ -377,7 +382,7 @@ const setVerification = asyncHandler(async (req, res) => {
 const listActivities = asyncHandler(async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 20, 100);
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT a.*, u.full_name AS user_name, u.role AS user_role
        FROM activity_logs a
@@ -406,7 +411,7 @@ const listActivities = asyncHandler(async (req, res) => {
 
 const listReviews = asyncHandler(async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 20, 100);
-  const rows = db
+  const rows = await db
     .prepare(`${REVIEW_SELECT} ORDER BY r.created_at DESC LIMIT ?`)
     .all(limit);
 
@@ -417,14 +422,13 @@ const listReviews = asyncHandler(async (req, res) => {
 const listContactMessages = asyncHandler(async (req, res) => {
   const pagination = parsePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
 
-  const rows = db
-    .prepare('SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT ? OFFSET ?')
-    .all(pagination.limit, pagination.offset);
-
-  const total = db.prepare('SELECT COUNT(*) AS total FROM contact_messages').get().total;
-  const unread = db
-    .prepare('SELECT COUNT(*) AS total FROM contact_messages WHERE is_read = 0')
-    .get().total;
+  const [rows, totalRow, unreadRow] = await Promise.all([
+    db
+      .prepare('SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(pagination.limit, pagination.offset),
+    db.prepare('SELECT COUNT(*) AS total FROM contact_messages').get(),
+    db.prepare('SELECT COUNT(*) AS total FROM contact_messages WHERE is_read = 0').get(),
+  ]);
 
   res.json({
     success: true,
@@ -439,18 +443,18 @@ const listContactMessages = asyncHandler(async (req, res) => {
         isRead: Boolean(row.is_read),
         createdAt: row.created_at,
       })),
-      unreadCount: Number(unread),
-      pagination: buildMeta(pagination, total),
+      unreadCount: Number(unreadRow.total),
+      pagination: buildMeta(pagination, totalRow.total),
     },
   });
 });
 
 const markContactMessageRead = asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
-  const message = db.prepare('SELECT id FROM contact_messages WHERE id = ?').get(id);
+  const message = await db.prepare('SELECT id FROM contact_messages WHERE id = ?').get(id);
   if (!message) throw ApiError.notFound('Message not found');
 
-  db.prepare('UPDATE contact_messages SET is_read = 1 WHERE id = ?').run(id);
+  await db.prepare('UPDATE contact_messages SET is_read = 1 WHERE id = ?').run(id);
   res.json({ success: true, message: 'Marked as read' });
 });
 

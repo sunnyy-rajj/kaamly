@@ -4,7 +4,7 @@
  * Run `npm run seed` to load it, or `npm run db:reset` to wipe and reload.
  * The server also calls seedDatabase() on start when the database is empty.
  */
-const { db, transaction } = require('./connection');
+const { db, driver, transaction } = require('./connection');
 const { hashPasswordSync } = require('../utils/password');
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -693,12 +693,12 @@ const NOTIFICATIONS = [
   { user: 'admin@kaamly.com', type: 'report_created', title: 'New report submitted', body: 'Anita Sharma reported a job', link: '/admin/reports', isRead: 0, hoursAgo: 30 },
 ];
 
-function tableCount(table) {
-  const row = db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get();
+async function tableCount(table) {
+  const row = await db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get();
   return Number(row.total) || 0;
 }
 
-function clearDatabase() {
+async function clearDatabase() {
   const tables = [
     'messages',
     'conversations',
@@ -717,27 +717,33 @@ function clearDatabase() {
     'activity_logs',
     'users',
   ];
-  for (const table of tables) {
-    db.prepare(`DELETE FROM ${table}`).run();
+
+  if (driver === 'pg') {
+    await db.exec(`TRUNCATE TABLE ${tables.join(', ')} RESTART IDENTITY CASCADE`);
+    return;
   }
-  db.prepare(
+
+  for (const table of tables) {
+    await db.prepare(`DELETE FROM ${table}`).run();
+  }
+  await db.prepare(
     "DELETE FROM sqlite_sequence WHERE name IN ('users','jobs','applications','messages','conversations','reviews','reports','notifications','saved_jobs','worker_profiles','employer_profiles','activity_logs','contact_messages','skills')"
   ).run();
 }
 
-function seedDatabase({ force = false } = {}) {
-  if (tableCount('users') > 0 && !force) {
+async function seedDatabase({ force = false } = {}) {
+  if ((await tableCount('users')) > 0 && !force) {
     return { seeded: false, reason: 'Database already contains data' };
   }
 
-  transaction(() => {
-    if (force) clearDatabase();
+  await transaction(async () => {
+    if (force) await clearDatabase();
 
     // Skills
     const skillIds = new Map();
     const insertSkill = db.prepare('INSERT INTO skills (name, category) VALUES (?, ?)');
     for (const [name, category] of SKILLS) {
-      const result = insertSkill.run(name, category);
+      const result = await insertSkill.run(name, category);
       skillIds.set(name, Number(result.lastInsertRowid));
     }
 
@@ -750,7 +756,7 @@ function seedDatabase({ force = false } = {}) {
 
     for (const person of USERS) {
       const createdAt = isoDaysAgo(person.daysAgo);
-      const result = insertUser.run(
+      const result = await insertUser.run(
         person.email,
         hashPasswordSync(person.password),
         person.role,
@@ -764,7 +770,7 @@ function seedDatabase({ force = false } = {}) {
 
       if (person.worker) {
         const worker = person.worker;
-        const profileResult = db
+        const profileResult = await db
           .prepare(
             `INSERT INTO worker_profiles
                (user_id, age, city, area, pincode, preferred_area, bio, experience_years, expected_salary, salary_period, created_at, updated_at)
@@ -791,13 +797,13 @@ function seedDatabase({ force = false } = {}) {
         );
         for (const skillName of worker.skills) {
           const skillId = skillIds.get(skillName);
-          if (skillId) insertWorkerSkill.run(workerProfileId, skillId);
+          if (skillId) await insertWorkerSkill.run(workerProfileId, skillId);
         }
       }
 
       if (person.employer) {
         const employer = person.employer;
-        db.prepare(
+        await db.prepare(
           `INSERT INTO employer_profiles
              (user_id, business_name, contact_number, address, city, area, pincode, description,
               verification_status, verified_at, created_at, updated_at)
@@ -832,7 +838,7 @@ function seedDatabase({ force = false } = {}) {
 
     for (const job of JOBS) {
       const createdAt = isoDaysAgo(job.daysAgo);
-      const result = insertJob.run(
+      const result = await insertJob.run(
         userIds.get(job.employer),
         job.title,
         job.description,
@@ -855,7 +861,7 @@ function seedDatabase({ force = false } = {}) {
 
       for (const skillName of job.skills) {
         const skillId = skillIds.get(skillName);
-        if (skillId) insertJobSkill.run(jobId, skillId);
+        if (skillId) await insertJobSkill.run(jobId, skillId);
       }
     }
 
@@ -866,7 +872,7 @@ function seedDatabase({ force = false } = {}) {
     );
     for (const application of APPLICATIONS) {
       const createdAt = isoDaysAgo(application.daysAgo);
-      insertApplication.run(
+      await insertApplication.run(
         jobIds.get(application.job),
         userIds.get(application.worker),
         application.note,
@@ -881,7 +887,7 @@ function seedDatabase({ force = false } = {}) {
       'INSERT INTO saved_jobs (worker_id, job_id, created_at) VALUES (?, ?, ?)'
     );
     for (const saved of SAVED_JOBS) {
-      insertSaved.run(userIds.get(saved.worker), jobIds.get(saved.job), isoDaysAgo(saved.daysAgo));
+      await insertSaved.run(userIds.get(saved.worker), jobIds.get(saved.job), isoDaysAgo(saved.daysAgo));
     }
 
     // Reviews
@@ -890,7 +896,7 @@ function seedDatabase({ force = false } = {}) {
        VALUES (?, ?, ?, ?, ?, ?)`
     );
     for (const review of REVIEWS) {
-      insertReview.run(
+      await insertReview.run(
         jobIds.get(review.job),
         userIds.get(review.reviewer),
         userIds.get(review.reviewee),
@@ -914,7 +920,7 @@ function seedDatabase({ force = false } = {}) {
       const workerId = userIds.get(conversation.worker);
       const lastMessageAt = isoMinutesAgo(conversation.messages[conversation.messages.length - 1].minutesAgo);
 
-      const conversationResult = insertConversation.run(
+      const conversationResult = await insertConversation.run(
         jobIds.get(conversation.job),
         workerId,
         employerId,
@@ -926,7 +932,7 @@ function seedDatabase({ force = false } = {}) {
       for (const message of conversation.messages) {
         const senderId = userIds.get(message.sender);
         const createdAt = isoMinutesAgo(message.minutesAgo);
-        insertMessage.run(conversationId, senderId, message.body, createdAt, createdAt);
+        await insertMessage.run(conversationId, senderId, message.body, createdAt, createdAt);
       }
     }
 
@@ -937,7 +943,7 @@ function seedDatabase({ force = false } = {}) {
     );
     for (const report of REPORTS) {
       const createdAt = isoDaysAgo(report.daysAgo);
-      insertReport.run(
+      await insertReport.run(
         userIds.get(report.reporter),
         report.targetType,
         report.job ? jobIds.get(report.job) : null,
@@ -957,7 +963,7 @@ function seedDatabase({ force = false } = {}) {
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const notification of NOTIFICATIONS) {
-      insertNotification.run(
+      await insertNotification.run(
         userIds.get(notification.user),
         notification.type,
         notification.title,
@@ -981,7 +987,7 @@ function seedDatabase({ force = false } = {}) {
       { user: null, action: 'contact.message', description: 'A visitor sent a contact message', entityType: 'contact_message', daysAgo: 1 },
     ];
     for (const activity of activities) {
-      insertActivity.run(
+      await insertActivity.run(
         activity.user ? userIds.get(activity.user) : null,
         activity.action,
         activity.description,
@@ -1001,21 +1007,27 @@ function isoHoursAgo(hours) {
 
 if (require.main === module) {
   const { initDatabase } = require('./index');
-  initDatabase();
-  const force = process.argv.includes('--force');
-  const result = seedDatabase({ force });
+  (async () => {
+    await initDatabase();
+    const force = process.argv.includes('--force');
+    const result = await seedDatabase({ force });
 
-  if (result.seeded) {
-    console.log('Demo data loaded successfully.');
-    console.log('');
-    console.log('  Demo accounts');
-    console.log('  -------------');
-    console.log('  Worker    worker@kaamly.com    / Worker@123');
-    console.log('  Employer  employer@kaamly.com  / Employer@123');
-    console.log('  Admin     admin@kaamly.com     / Admin@123');
-  } else {
-    console.log(`Skipped seeding: ${result.reason}. Use "npm run db:reset" to reload demo data.`);
-  }
+    if (result.seeded) {
+      console.log('Demo data loaded successfully.');
+      console.log('');
+      console.log('  Demo accounts');
+      console.log('  -------------');
+      console.log('  Worker    worker@kaamly.com    / Worker@123');
+      console.log('  Employer  employer@kaamly.com  / Employer@123');
+      console.log('  Admin     admin@kaamly.com     / Admin@123');
+    } else {
+      console.log(`Skipped seeding: ${result.reason}. Use "npm run db:reset" to reload demo data.`);
+    }
+    process.exit(0);
+  })().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
 }
 
 module.exports = { seedDatabase, clearDatabase };

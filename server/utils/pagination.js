@@ -9,11 +9,12 @@ function parsePagination(query = {}, { defaultLimit = 12, maxLimit = 50 } = {}) 
 
 /** Builds the pagination block returned with list endpoints. */
 function buildMeta({ page, limit }, total) {
-  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const numericTotal = Number(total) || 0;
+  const totalPages = Math.max(1, Math.ceil(numericTotal / limit));
   return {
     page,
     limit,
-    total,
+    total: numericTotal,
     totalPages,
     hasNext: page < totalPages,
     hasPrev: page > 1,

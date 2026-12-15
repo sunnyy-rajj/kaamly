@@ -27,8 +27,8 @@ function sendTimes(email) {
   return (sendLog.get(email) || []).filter((time) => time > cutoff);
 }
 
-function findUserByEmail(email) {
-  return db.prepare('SELECT * FROM users WHERE email = ?').get(email) || null;
+async function findUserByEmail(email) {
+  return (await db.prepare('SELECT * FROM users WHERE email = ?').get(email)) || null;
 }
 
 const status = asyncHandler(async (req, res) => {
@@ -40,7 +40,7 @@ const status = asyncHandler(async (req, res) => {
 
 const sendOtp = asyncHandler(async (req, res) => {
   const { email, purpose } = req.validated;
-  const existing = findUserByEmail(email);
+  const existing = await findUserByEmail(email);
 
   // Do not spend a mail on an address that already has an account.
   if (purpose === 'register' && existing) {
@@ -80,7 +80,7 @@ const verifyOtp = asyncHandler(async (req, res) => {
   // Supabase checks the digits and proves the person owns this inbox.
   const verified = await supabaseAuth.verifyEmailCode(email, token);
 
-  let row = findUserByEmail(verified.email);
+  let row = await findUserByEmail(verified.email);
   let isNewUser = false;
 
   if (!row) {
@@ -94,7 +94,7 @@ const verifyOtp = asyncHandler(async (req, res) => {
     // password column must stay non-null for the password login query to work.
     const passwordHash = await hashPassword(crypto.randomBytes(24).toString('hex'));
 
-    const inserted = db
+    const inserted = await db
       .prepare(
         `INSERT INTO users (email, password_hash, role, full_name, language)
          VALUES (?, ?, ?, ?, 'en')`
@@ -104,14 +104,14 @@ const verifyOtp = asyncHandler(async (req, res) => {
     const userId = Number(inserted.lastInsertRowid);
 
     if (accountRole === 'worker') {
-      db.prepare('INSERT INTO worker_profiles (user_id) VALUES (?)').run(userId);
+      await db.prepare('INSERT INTO worker_profiles (user_id) VALUES (?)').run(userId);
     } else {
-      db.prepare(
+      await db.prepare(
         'INSERT INTO employer_profiles (user_id, business_name, contact_number) VALUES (?, NULL, NULL)'
       ).run(userId);
     }
 
-    createNotification(userId, {
+    await createNotification(userId, {
       type: 'welcome',
       title: 'Welcome to KAAMLY',
       body:
@@ -121,7 +121,7 @@ const verifyOtp = asyncHandler(async (req, res) => {
       link: accountRole === 'worker' ? '/worker/profile' : '/employer/profile',
     });
 
-    logActivity({
+    await logActivity({
       userId,
       action: 'user.registered',
       description: `${name} registered as ${accountRole} with an email code`,
@@ -130,14 +130,14 @@ const verifyOtp = asyncHandler(async (req, res) => {
     });
 
     isNewUser = true;
-    row = findUserByEmail(verified.email);
+    row = await findUserByEmail(verified.email);
   }
 
   if (row.status === 'blocked') {
     throw ApiError.forbidden('This account has been blocked. Please contact KAAMLY support.');
   }
 
-  logActivity({
+  await logActivity({
     userId: row.id,
     action: 'user.login',
     description: `${row.full_name} signed in with an email code`,
@@ -145,7 +145,7 @@ const verifyOtp = asyncHandler(async (req, res) => {
     entityId: row.id,
   });
 
-  res.json({ success: true, data: { ...buildSession(row.id), isNewUser } });
+  res.json({ success: true, data: { ...(await buildSession(row.id)), isNewUser } });
 });
 
 module.exports = { status, sendOtp, verifyOtp };

@@ -39,18 +39,18 @@ function shapeConversation(row, viewerId) {
 }
 
 /** Loads a conversation the viewer participates in (unread count placeholder comes first). */
-function findConversationForViewer(id, viewerId) {
+async function findConversationForViewer(id, viewerId) {
   return db
     .prepare(`${CONVERSATION_SELECT} WHERE c.id = ? AND (c.worker_id = ? OR c.employer_id = ?)`)
     .get(viewerId, id, viewerId, viewerId);
 }
 
 const listConversations = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare(
       `${CONVERSATION_SELECT}
        WHERE c.worker_id = ? OR c.employer_id = ?
-       ORDER BY COALESCE(last_message_at, c.created_at) DESC`
+       ORDER BY COALESCE((SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), c.created_at) DESC`
     )
     .all(req.user.id, req.user.id, req.user.id);
 
@@ -64,7 +64,7 @@ const listConversations = asyncHandler(async (req, res) => {
 const openConversation = asyncHandler(async (req, res) => {
   const { jobId, workerId } = req.validated;
 
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('This job could not be found');
 
   let resolvedWorkerId = Number(workerId) || null;
@@ -83,7 +83,7 @@ const openConversation = asyncHandler(async (req, res) => {
     throw ApiError.forbidden('Messaging is available for workers and employers');
   }
 
-  const application = db
+  const application = await db
     .prepare(
       "SELECT id FROM applications WHERE job_id = ? AND worker_id = ? AND status != 'withdrawn'"
     )
@@ -93,46 +93,47 @@ const openConversation = asyncHandler(async (req, res) => {
     throw ApiError.forbidden('Messaging opens once a worker has applied for this job');
   }
 
-  let conversation = db
+  let conversation = await db
     .prepare('SELECT * FROM conversations WHERE job_id = ? AND worker_id = ?')
     .get(jobId, resolvedWorkerId);
 
   if (!conversation) {
-    const result = db
+    const result = await db
       .prepare('INSERT INTO conversations (job_id, worker_id, employer_id) VALUES (?, ?, ?)')
       .run(jobId, resolvedWorkerId, job.employer_id);
     conversation = { id: Number(result.lastInsertRowid) };
   }
 
-  const row = findConversationForViewer(conversation.id, req.user.id);
+  const row = await findConversationForViewer(conversation.id, req.user.id);
   res.json({ success: true, data: { conversation: shapeConversation(row, req.user.id) } });
 });
 
 /** Messages in one conversation (participants only). */
 const getMessages = asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
-  const row = findConversationForViewer(id, req.user.id);
+  const row = await findConversationForViewer(id, req.user.id);
   if (!row) throw ApiError.notFound('Conversation not found');
 
-  const messages = db
-    .prepare(
-      `SELECT m.id, m.conversation_id, m.sender_id, m.body, m.created_at, m.read_at, u.full_name AS sender_name
-       FROM messages m
-       JOIN users u ON u.id = m.sender_id
-       WHERE m.conversation_id = ?
-       ORDER BY m.created_at ASC, m.id ASC`
-    )
-    .all(id)
-    .map((message) => ({
-      id: message.id,
-      conversationId: message.conversation_id,
-      senderId: message.sender_id,
-      senderName: message.sender_name,
-      body: message.body,
-      createdAt: message.created_at,
-      readAt: message.read_at,
-      isMine: message.sender_id === req.user.id,
-    }));
+  const messages = (
+    await db
+      .prepare(
+        `SELECT m.id, m.conversation_id, m.sender_id, m.body, m.created_at, m.read_at, u.full_name AS sender_name
+         FROM messages m
+         JOIN users u ON u.id = m.sender_id
+         WHERE m.conversation_id = ?
+         ORDER BY m.created_at ASC, m.id ASC`
+      )
+      .all(id)
+  ).map((message) => ({
+    id: message.id,
+    conversationId: message.conversation_id,
+    senderId: message.sender_id,
+    senderName: message.sender_name,
+    body: message.body,
+    createdAt: message.created_at,
+    readAt: message.read_at,
+    isMine: message.sender_id === req.user.id,
+  }));
 
   res.json({
     success: true,
@@ -144,24 +145,24 @@ const sendMessage = asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   const { body } = req.validated;
 
-  const row = findConversationForViewer(id, req.user.id);
+  const row = await findConversationForViewer(id, req.user.id);
   if (!row) throw ApiError.notFound('Conversation not found');
 
-  const result = db
+  const result = await db
     .prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?, ?, ?)')
     .run(id, req.user.id, body);
 
-  db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(nowIso(), id);
+  await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(nowIso(), id);
 
   const recipientId = row.worker_id === req.user.id ? row.employer_id : row.worker_id;
-  createNotification(recipientId, {
+  await createNotification(recipientId, {
     type: 'message',
     title: 'New message',
     body: `${req.user.fullName}: ${body.slice(0, 80)}`,
     link: `/${req.user.role === 'worker' ? 'employer' : 'worker'}/messages`,
   });
 
-  const message = db
+  const message = await db
     .prepare(
       `SELECT m.*, u.full_name AS sender_name FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`
     )
@@ -186,10 +187,10 @@ const sendMessage = asyncHandler(async (req, res) => {
 
 const markConversationRead = asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
-  const row = findConversationForViewer(id, req.user.id);
+  const row = await findConversationForViewer(id, req.user.id);
   if (!row) throw ApiError.notFound('Conversation not found');
 
-  db.prepare(
+  await db.prepare(
     'UPDATE messages SET read_at = ? WHERE conversation_id = ? AND sender_id != ? AND read_at IS NULL'
   ).run(nowIso(), id, req.user.id);
 

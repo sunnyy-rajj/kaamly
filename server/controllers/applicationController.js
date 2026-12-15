@@ -26,12 +26,12 @@ const APPLICATION_SELECT = `SELECT a.*,
 const applyToJob = asyncHandler(async (req, res) => {
   const { jobId, coverNote } = req.validated;
 
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId);
   if (!job) throw ApiError.notFound('This job could not be found');
   if (job.status !== 'open') throw ApiError.badRequest('This job is no longer accepting applications');
   if (job.employer_id === req.user.id) throw ApiError.forbidden('You cannot apply to your own job');
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT * FROM applications WHERE job_id = ? AND worker_id = ?')
     .get(jobId, req.user.id);
 
@@ -42,12 +42,12 @@ const applyToJob = asyncHandler(async (req, res) => {
   let applicationId;
   if (existing) {
     // Re-apply after withdrawing: reuse the row so the unique constraint holds.
-    db.prepare(
+    await db.prepare(
       "UPDATE applications SET status = 'pending', cover_note = ?, updated_at = ? WHERE id = ?"
     ).run(coverNote || null, nowIso(), existing.id);
     applicationId = existing.id;
   } else {
-    const result = db
+    const result = await db
       .prepare(
         'INSERT INTO applications (job_id, worker_id, cover_note) VALUES (?, ?, ?)'
       )
@@ -55,14 +55,14 @@ const applyToJob = asyncHandler(async (req, res) => {
     applicationId = Number(result.lastInsertRowid);
   }
 
-  createNotification(job.employer_id, {
+  await createNotification(job.employer_id, {
     type: 'application_received',
     title: 'New application received',
     body: `${req.user.fullName} applied for ${job.title}`,
     link: `/employer/jobs/${job.id}/applicants`,
   });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'application.created',
     description: `${req.user.fullName} applied for ${job.title}`,
@@ -70,7 +70,7 @@ const applyToJob = asyncHandler(async (req, res) => {
     entityId: applicationId,
   });
 
-  const row = db
+  const row = await db
     .prepare(`${APPLICATION_SELECT} WHERE a.id = ?`)
     .get(applicationId);
 
@@ -92,20 +92,20 @@ const listMyApplications = asyncHandler(async (req, res) => {
     : 'WHERE a.worker_id = ?';
   const params = status ? [req.user.id, status] : [req.user.id];
 
-  const rows = db
-    .prepare(`${APPLICATION_SELECT} ${where} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`)
-    .all(...params, pagination.limit, pagination.offset);
+  const [rows, totalRow, countRows] = await Promise.all([
+    db
+      .prepare(`${APPLICATION_SELECT} ${where} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`)
+      .all(...params, pagination.limit, pagination.offset),
+    db.prepare(`SELECT COUNT(*) AS total FROM applications a ${where}`).get(...params),
+    db
+      .prepare(`SELECT status, COUNT(*) AS total FROM applications WHERE worker_id = ? GROUP BY status`)
+      .all(req.user.id),
+  ]);
 
-  const total = db
-    .prepare(`SELECT COUNT(*) AS total FROM applications a ${where}`)
-    .get(...params).total;
-
-  const counts = db
-    .prepare(
-      `SELECT status, COUNT(*) AS total FROM applications WHERE worker_id = ? GROUP BY status`
-    )
-    .all(req.user.id)
-    .reduce((accumulator, row) => ({ ...accumulator, [row.status]: Number(row.total) }), {});
+  const counts = countRows.reduce(
+    (accumulator, row) => ({ ...accumulator, [row.status]: Number(row.total) }),
+    {}
+  );
 
   res.json({
     success: true,
@@ -118,14 +118,14 @@ const listMyApplications = asyncHandler(async (req, res) => {
         withdrawn: counts.withdrawn || 0,
         total: Object.values(counts).reduce((sum, value) => sum + value, 0),
       },
-      pagination: buildMeta(pagination, total),
+      pagination: buildMeta(pagination, totalRow.total),
     },
   });
 });
 
 /** Single application visible to the worker or the job's employer. */
 const getApplication = asyncHandler(async (req, res) => {
-  const row = db.prepare(`${APPLICATION_SELECT} WHERE a.id = ?`).get(Number(req.params.id));
+  const row = await db.prepare(`${APPLICATION_SELECT} WHERE a.id = ?`).get(Number(req.params.id));
   if (!row) throw ApiError.notFound('Application not found');
 
   if (row.worker_id !== req.user.id && row.job_employer_id !== req.user.id && req.user.role !== 'admin') {
@@ -133,28 +133,28 @@ const getApplication = asyncHandler(async (req, res) => {
   }
 
   const application = mapApplication(row);
-  application.worker.skills = getWorkerSkills(row.worker_id);
+  application.worker.skills = await getWorkerSkills(row.worker_id);
 
   res.json({ success: true, data: { application } });
 });
 
 /** Worker withdraws a pending application. */
 const withdrawApplication = asyncHandler(async (req, res) => {
-  const row = db.prepare('SELECT * FROM applications WHERE id = ?').get(Number(req.params.id));
+  const row = await db.prepare('SELECT * FROM applications WHERE id = ?').get(Number(req.params.id));
   if (!row) throw ApiError.notFound('Application not found');
   if (row.worker_id !== req.user.id) throw ApiError.forbidden('This is not your application');
   if (row.status !== 'pending') {
     throw ApiError.badRequest('Only pending applications can be withdrawn');
   }
 
-  db.prepare("UPDATE applications SET status = 'withdrawn', updated_at = ? WHERE id = ?").run(
+  await db.prepare("UPDATE applications SET status = 'withdrawn', updated_at = ? WHERE id = ?").run(
     nowIso(),
     row.id
   );
 
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(row.job_id);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(row.job_id);
   if (job) {
-    createNotification(job.employer_id, {
+    await createNotification(job.employer_id, {
       type: 'application_withdrawn',
       title: 'Application withdrawn',
       body: `${req.user.fullName} withdrew their application for ${job.title}`,
@@ -162,7 +162,7 @@ const withdrawApplication = asyncHandler(async (req, res) => {
     });
   }
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'application.withdrawn',
     description: `${req.user.fullName} withdrew an application`,
@@ -176,7 +176,7 @@ const withdrawApplication = asyncHandler(async (req, res) => {
 /** Employer accepts or rejects a pending application. */
 const updateApplicationStatus = asyncHandler(async (req, res) => {
   const { status } = req.validated;
-  const row = db
+  const row = await db
     .prepare(
       `SELECT a.*, j.title AS job_title, j.employer_id, j.workers_required
        FROM applications a JOIN jobs j ON j.id = a.job_id
@@ -192,13 +192,13 @@ const updateApplicationStatus = asyncHandler(async (req, res) => {
     throw ApiError.badRequest('This application has already been processed');
   }
 
-  db.prepare('UPDATE applications SET status = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE applications SET status = ?, updated_at = ? WHERE id = ?').run(
     status,
     nowIso(),
     row.id
   );
 
-  createNotification(row.worker_id, {
+  await createNotification(row.worker_id, {
     type: status === 'accepted' ? 'application_accepted' : 'application_rejected',
     title: status === 'accepted' ? 'Application accepted' : 'Application not selected',
     body:
@@ -208,7 +208,7 @@ const updateApplicationStatus = asyncHandler(async (req, res) => {
     link: '/worker/applications',
   });
 
-  logActivity({
+  await logActivity({
     userId: req.user.id,
     action: 'application.status_changed',
     description: `${req.user.fullName} marked an application as ${status}`,

@@ -26,8 +26,14 @@ api.interceptors.response.use(
       url.includes('/auth/otp');
 
     if (status === 401 && !isLoginAttempt) {
-      localStorage.removeItem(TOKEN_KEY);
-      window.dispatchEvent(new Event('kaamly:unauthorized'));
+      const sentAuth = error.config?.headers?.Authorization || error.config?.headers?.authorization;
+      const currentToken = localStorage.getItem(TOKEN_KEY);
+      const isCurrentSession = !sentAuth || (currentToken && sentAuth === `Bearer ${currentToken}`);
+
+      if (isCurrentSession) {
+        localStorage.removeItem(TOKEN_KEY);
+        window.dispatchEvent(new Event('kaamly:unauthorized'));
+      }
     }
 
     return Promise.reject(error);

@@ -4,7 +4,7 @@ const { JOB_CATEGORIES } = require('../config/constants');
 const { getPublicStats } = require('../services/statsService');
 
 const getCategories = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare("SELECT category, COUNT(*) AS total FROM jobs WHERE status = 'open' GROUP BY category")
     .all();
   const counts = new Map(rows.map((row) => [row.category, Number(row.total)]));
@@ -21,7 +21,7 @@ const getCategories = asyncHandler(async (req, res) => {
 });
 
 const getSkills = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare('SELECT id, name, category FROM skills ORDER BY category, name')
     .all();
 
@@ -29,7 +29,7 @@ const getSkills = asyncHandler(async (req, res) => {
 });
 
 const getLocations = asyncHandler(async (req, res) => {
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT location_city AS city, location_area AS area, COUNT(*) AS total
        FROM jobs
@@ -57,7 +57,7 @@ const getLocations = asyncHandler(async (req, res) => {
 });
 
 const getStats = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: getPublicStats() });
+  res.json({ success: true, data: await getPublicStats() });
 });
 
 module.exports = { getCategories, getSkills, getLocations, getStats };

@@ -1,52 +1,106 @@
 const { db } = require('../database');
 
 /** Small helper: returns the first column of the first row as a number. */
-function count(sql, params = []) {
-  const row = db.prepare(sql).get(...params);
+async function count(sql, params = []) {
+  const row = await db.prepare(sql).get(...params);
   if (!row) return 0;
   return Number(Object.values(row)[0]) || 0;
 }
 
 /** Public, real platform statistics (never fabricated). */
-function getPublicStats() {
+async function getPublicStats() {
+  const [
+    workers,
+    employers,
+    jobs,
+    openJobs,
+    applications,
+    placements,
+    verifiedEmployers,
+    categories,
+  ] = await Promise.all([
+    count("SELECT COUNT(*) AS value FROM users WHERE role = 'worker' AND status = 'active'"),
+    count("SELECT COUNT(*) AS value FROM users WHERE role = 'employer' AND status = 'active'"),
+    count('SELECT COUNT(*) AS value FROM jobs'),
+    count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'open'"),
+    count('SELECT COUNT(*) AS value FROM applications'),
+    count("SELECT COUNT(*) AS value FROM applications WHERE status = 'accepted'"),
+    count("SELECT COUNT(*) AS value FROM employer_profiles WHERE verification_status = 'verified'"),
+    count('SELECT COUNT(DISTINCT category) AS value FROM jobs'),
+  ]);
+
   return {
-    workers: count("SELECT COUNT(*) AS value FROM users WHERE role = 'worker' AND status = 'active'"),
-    employers: count("SELECT COUNT(*) AS value FROM users WHERE role = 'employer' AND status = 'active'"),
-    jobs: count('SELECT COUNT(*) AS value FROM jobs'),
-    openJobs: count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'open'"),
-    applications: count('SELECT COUNT(*) AS value FROM applications'),
-    placements: count("SELECT COUNT(*) AS value FROM applications WHERE status = 'accepted'"),
-    verifiedEmployers: count(
-      "SELECT COUNT(*) AS value FROM employer_profiles WHERE verification_status = 'verified'"
-    ),
-    categories: count("SELECT COUNT(DISTINCT category) AS value FROM jobs"),
+    workers,
+    employers,
+    jobs,
+    openJobs,
+    applications,
+    placements,
+    verifiedEmployers,
+    categories,
   };
 }
 
-function getAdminStats() {
+async function getAdminStats() {
+  const [
+    users,
+    workers,
+    employers,
+    blockedUsers,
+    jobs,
+    activeJobs,
+    closedJobs,
+    completedJobs,
+    applications,
+    pendingApplications,
+    acceptedApplications,
+    pendingReports,
+    totalReports,
+    pendingVerifications,
+    verifiedEmployers,
+    messages,
+    reviews,
+    unreadContactMessages,
+  ] = await Promise.all([
+    count('SELECT COUNT(*) AS value FROM users'),
+    count("SELECT COUNT(*) AS value FROM users WHERE role = 'worker'"),
+    count("SELECT COUNT(*) AS value FROM users WHERE role = 'employer'"),
+    count("SELECT COUNT(*) AS value FROM users WHERE status = 'blocked'"),
+    count('SELECT COUNT(*) AS value FROM jobs'),
+    count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'open'"),
+    count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'closed'"),
+    count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'completed'"),
+    count('SELECT COUNT(*) AS value FROM applications'),
+    count("SELECT COUNT(*) AS value FROM applications WHERE status = 'pending'"),
+    count("SELECT COUNT(*) AS value FROM applications WHERE status = 'accepted'"),
+    count("SELECT COUNT(*) AS value FROM reports WHERE status = 'pending'"),
+    count('SELECT COUNT(*) AS value FROM reports'),
+    count("SELECT COUNT(*) AS value FROM employer_profiles WHERE verification_status = 'pending'"),
+    count("SELECT COUNT(*) AS value FROM employer_profiles WHERE verification_status = 'verified'"),
+    count('SELECT COUNT(*) AS value FROM messages'),
+    count('SELECT COUNT(*) AS value FROM reviews'),
+    count('SELECT COUNT(*) AS value FROM contact_messages WHERE is_read = 0'),
+  ]);
+
   return {
-    users: count('SELECT COUNT(*) AS value FROM users'),
-    workers: count("SELECT COUNT(*) AS value FROM users WHERE role = 'worker'"),
-    employers: count("SELECT COUNT(*) AS value FROM users WHERE role = 'employer'"),
-    blockedUsers: count("SELECT COUNT(*) AS value FROM users WHERE status = 'blocked'"),
-    jobs: count('SELECT COUNT(*) AS value FROM jobs'),
-    activeJobs: count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'open'"),
-    closedJobs: count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'closed'"),
-    completedJobs: count("SELECT COUNT(*) AS value FROM jobs WHERE status = 'completed'"),
-    applications: count('SELECT COUNT(*) AS value FROM applications'),
-    pendingApplications: count("SELECT COUNT(*) AS value FROM applications WHERE status = 'pending'"),
-    acceptedApplications: count("SELECT COUNT(*) AS value FROM applications WHERE status = 'accepted'"),
-    pendingReports: count("SELECT COUNT(*) AS value FROM reports WHERE status = 'pending'"),
-    totalReports: count('SELECT COUNT(*) AS value FROM reports'),
-    pendingVerifications: count(
-      "SELECT COUNT(*) AS value FROM employer_profiles WHERE verification_status = 'pending'"
-    ),
-    verifiedEmployers: count(
-      "SELECT COUNT(*) AS value FROM employer_profiles WHERE verification_status = 'verified'"
-    ),
-    messages: count('SELECT COUNT(*) AS value FROM messages'),
-    reviews: count('SELECT COUNT(*) AS value FROM reviews'),
-    unreadContactMessages: count('SELECT COUNT(*) AS value FROM contact_messages WHERE is_read = 0'),
+    users,
+    workers,
+    employers,
+    blockedUsers,
+    jobs,
+    activeJobs,
+    closedJobs,
+    completedJobs,
+    applications,
+    pendingApplications,
+    acceptedApplications,
+    pendingReports,
+    totalReports,
+    pendingVerifications,
+    verifiedEmployers,
+    messages,
+    reviews,
+    unreadContactMessages,
   };
 }
 

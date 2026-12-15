@@ -28,6 +28,17 @@ function errorHandler(error, req, res, next) {
     }
   }
 
+  if (error.code === '23505') {
+    statusCode = 409;
+    message = 'This record already exists.';
+  } else if (error.code === '23503') {
+    statusCode = 400;
+    message = 'Referenced record does not exist.';
+  } else if (error.code === '23514') {
+    statusCode = 400;
+    message = 'One or more values violate validation rules.';
+  }
+
   if (statusCode >= 500) {
     console.error('[api] unhandled error:', error);
   }

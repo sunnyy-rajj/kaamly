@@ -6,8 +6,8 @@ const { mapUser } = require('../utils/mappers');
 const USER_COLUMNS =
   'id, email, role, full_name, phone, avatar_url, language, status, created_at, updated_at';
 
-function findUserById(id) {
-  const row = db.prepare(`SELECT ${USER_COLUMNS} FROM users WHERE id = ?`).get(id);
+async function findUserById(id) {
+  const row = await db.prepare(`SELECT ${USER_COLUMNS} FROM users WHERE id = ?`).get(id);
   return row ? mapUser(row) : null;
 }
 
@@ -18,13 +18,13 @@ function readToken(req) {
 }
 
 /** Requires a valid token; attaches the current user to req.user. */
-function authenticate(req, res, next) {
+async function authenticate(req, res, next) {
   const token = readToken(req);
   if (!token) return next(ApiError.unauthorized());
 
   try {
     const payload = verifyToken(token);
-    const user = findUserById(Number(payload.sub));
+    const user = await findUserById(Number(payload.sub));
     if (!user) return next(ApiError.unauthorized('Your account could not be found'));
     if (user.status === 'blocked') {
       return next(ApiError.forbidden('Your account has been blocked. Please contact KAAMLY support.'));
@@ -37,13 +37,13 @@ function authenticate(req, res, next) {
 }
 
 /** Attaches req.user when a token is present, but never blocks the request. */
-function optionalAuth(req, res, next) {
+async function optionalAuth(req, res, next) {
   const token = readToken(req);
   if (!token) return next();
 
   try {
     const payload = verifyToken(token);
-    const user = findUserById(Number(payload.sub));
+    const user = await findUserById(Number(payload.sub));
     if (user && user.status !== 'blocked') req.user = user;
   } catch (error) {
     // ignore invalid tokens on public endpoints

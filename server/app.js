@@ -5,15 +5,27 @@ const cors = require('cors');
 const morgan = require('morgan');
 
 const config = require('./config');
-const { initDatabase } = require('./database');
+const { initDatabase, withInitLock } = require('./database');
 const { seedDatabase } = require('./database/seed');
 const apiRoutes = require('./routes');
 const { notFound, errorHandler } = require('./middleware/error');
 
-// 1. Database: create the schema, then load demo data when the DB is empty.
-initDatabase();
-if (config.seedOnStart) {
-  seedDatabase({ force: false });
+let readyPromise = null;
+
+/** Ensures schema and initial demo seed run once before any API request is served. */
+function ensureReady() {
+  if (!readyPromise) {
+    readyPromise = withInitLock(async () => {
+      await initDatabase();
+      if (config.seedOnStart) {
+        await seedDatabase({ force: false });
+      }
+    }).catch((error) => {
+      readyPromise = null;
+      throw error;
+    });
+  }
+  return readyPromise;
 }
 
 if (process.env.VERCEL && !process.env.JWT_SECRET) {
@@ -41,7 +53,10 @@ if (config.env !== 'test') app.use(morgan('dev'));
 // 3. Uploaded images (profile photos, business logos)
 app.use('/uploads', express.static(config.uploadDir, { maxAge: '7d' }));
 
-// 4. REST API
+// 4. REST API (wait for database initialization on serverless cold starts)
+app.use('/api', (req, res, next) => {
+  ensureReady().then(() => next(), next);
+});
 app.use('/api', apiRoutes);
 
 // 5. Serve the built React app when it exists (production / single-port mode).
@@ -57,5 +72,7 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
 // 6. 404 + error handling
 app.use(notFound);
 app.use(errorHandler);
+
+app.ensureReady = ensureReady;
 
 module.exports = app;

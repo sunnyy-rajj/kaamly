@@ -103,42 +103,46 @@ function buildFilters(filters = {}) {
 }
 
 /** Paginated job search returning mapped jobs plus total count. */
-function listJobs(filters = {}, pagination = { limit: 12, offset: 0 }) {
+async function listJobs(filters = {}, pagination = { limit: 12, offset: 0 }) {
   const { where, params } = buildFilters(filters);
   const orderBy = SORTS[filters.sort] || SORTS.newest;
 
-  const rows = db
-    .prepare(`${JOB_SELECT} ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-    .all(...params, pagination.limit, pagination.offset);
+  const [rows, countRow] = await Promise.all([
+    db
+      .prepare(`${JOB_SELECT} ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+      .all(...params, pagination.limit, pagination.offset),
+    db.prepare(`SELECT COUNT(*) AS total FROM jobs j ${where}`).get(...params),
+  ]);
 
-  const total = db.prepare(`SELECT COUNT(*) AS total FROM jobs j ${where}`).get(...params).total;
-
-  const withSkills = attachSkills(rows);
+  const total = Number(countRow?.total) || 0;
+  const withSkills = await attachSkills(rows);
   return { items: withSkills.map((row) => mapJob(row, row.skills)), total };
 }
 
 /** One job (any status) with employer details and skills. */
-function getJobRow(id) {
+async function getJobRow(id) {
   return db.prepare(`${JOB_SELECT} WHERE j.id = ?`).get(id);
 }
 
-function getJob(id) {
-  const row = getJobRow(id);
+async function getJob(id) {
+  const row = await getJobRow(id);
   if (!row) return null;
-  const [withSkills] = attachSkills([row]);
+  const [withSkills] = await attachSkills([row]);
   return mapJob(withSkills, withSkills.skills);
 }
 
 /** Application + saved state for a worker looking at a job. */
-function getWorkerJobState(jobId, workerId) {
+async function getWorkerJobState(jobId, workerId) {
   if (!workerId) return { hasApplied: false, applicationStatus: null, applicationId: null, isSaved: false };
 
-  const application = db
-    .prepare('SELECT id, status FROM applications WHERE job_id = ? AND worker_id = ?')
-    .get(jobId, workerId);
-  const saved = db
-    .prepare('SELECT id FROM saved_jobs WHERE job_id = ? AND worker_id = ?')
-    .get(jobId, workerId);
+  const [application, saved] = await Promise.all([
+    db
+      .prepare('SELECT id, status FROM applications WHERE job_id = ? AND worker_id = ?')
+      .get(jobId, workerId),
+    db
+      .prepare('SELECT id FROM saved_jobs WHERE job_id = ? AND worker_id = ?')
+      .get(jobId, workerId),
+  ]);
 
   return {
     hasApplied: Boolean(application && application.status !== 'withdrawn'),

@@ -100,8 +100,20 @@ export default function Register() {
       return;
     }
 
+    let otpRequired = emailCheck;
+    if (otpRequired === null) {
+      try {
+        const status = await authApi.otpStatus();
+        otpRequired = Boolean(status.enabled);
+        setEmailCheck(otpRequired);
+      } catch {
+        otpRequired = false;
+        setEmailCheck(false);
+      }
+    }
+
     // Email checks are off on this server: create the account right away.
-    if (emailCheck === false) {
+    if (otpRequired === false) {
       setSubmitting(true);
       try {
         finish(await register(payload()));
